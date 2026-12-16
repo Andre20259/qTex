@@ -5,6 +5,8 @@ Write upcoming changes under **Unreleased**; `release.ps1` turns that section in
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-16
+
 ### Added
 - **Shell escape** box in the toolbar, remembered per project, for packages that run programs while compiling, such as `minted`. When one fails because shell escape is off, QTeX asks once whether to turn it on.
 - **Picks the right engine.** `% !TEX program = lualatex` in the main file and `$pdf_mode` in `.latexmkrc` choose the engine. If pdfLaTeX fails because the document needs XeLaTeX or LuaLaTeX (`fontspec`, `unicode-math`…), QTeX switches to lualatex and compiles again.
