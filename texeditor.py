@@ -1228,16 +1228,17 @@ def parse_log(text, base_dir):
                 return p
         return None
 
-    lines = text.splitlines()
+    lines = unwrap_log(text).splitlines()
     for i, ln in enumerate(lines):
         m = ERROR_RE.match(ln)
         if m:
             if not m["msg"].startswith("==> Fatal error"):
                 ctx = next((l.strip() for l in lines[i + 1:i + 4] if l.startswith("l.")), "")
-                issues.append(("error", resolve(m["file"]), int(m["line"]), f"{m['msg']}  {ctx}".strip()))
+                msg = with_continuation(m["msg"], lines[i + 1:])
+                issues.append(("error", resolve(m["file"]), int(m["line"]), f"{msg}  {ctx}".strip()))
             continue
         if ln.startswith("! "):  # error without -file-line-error info
-            issues.append(("error", current_tex(), None, ln[2:]))
+            issues.append(("error", current_tex(), None, with_continuation(ln[2:], lines[i + 1:])))
             continue
         w = WARN_RE.search(ln) or BOX_RE.search(ln)
         if w:
@@ -1249,6 +1250,176 @@ def parse_log(text, base_dir):
             continue
         feed(ln)
     return issues
+
+
+# MiKTeX ignores the max_print_line environment variable, so its logs are cut into
+# 79-character lines: a long path then loses its ':line:' and an error goes unseen.
+LOG_WIDTH = 79
+_NOT_CONTINUATION = ("! ", "(", "l.", "Package ", "LaTeX ", "Class ", "Overfull", "Underfull", "Runaway")
+
+
+def unwrap_log(text):
+    """Join the lines TeX broke at LOG_WIDTH characters back together."""
+    out = []
+    joining = False
+    for ln in text.split("\n"):
+        if joining and not ln.startswith(_NOT_CONTINUATION) and not ERROR_RE.match(ln):
+            out[-1] += ln
+        else:
+            out.append(ln)
+        joining = LOG_WIDTH in (len(ln), len(ln.encode("utf-8")))  # pdfTeX counts bytes, LuaTeX characters
+    return "\n".join(out)
+
+
+def with_continuation(msg, following):
+    """A package message with its '(package)   more text' lines."""
+    for nxt in following[:8]:
+        m = re.match(r"\([\w-]+\)\s*", nxt)
+        if not m:
+            break
+        msg += " " + nxt[m.end():]
+    return " ".join(msg.split())
+
+
+def log_errors(log):
+    """The error messages in an (unwrapped) log, with their continuation lines."""
+    lines = log.splitlines()
+    msgs = []
+    for i, ln in enumerate(lines):
+        m = ERROR_RE.match(ln)
+        if m or ln.startswith("! "):
+            msgs.append(with_continuation(m["msg"] if m else ln[2:], lines[i + 1:]))
+    return msgs
+
+
+# ---- choosing the engine
+TEX_PROGRAM_RE = re.compile(r"^\s*%\s*!\s*TEX\s+(?:TS-)?program\s*=\s*(\w+)", re.I | re.M)
+NEEDS_UNICODE_ENGINE_RE = re.compile(r"\b(?:Xe|Lua)(?:La)?TeX\b")
+
+
+def magic_engine(main):
+    """The engine named by '% !TEX program = lualatex' at the top of the main file."""
+    try:
+        m = TEX_PROGRAM_RE.search(read_text(main)[:3000])
+    except OSError:
+        return None
+    name = m[1].lower() if m else ""
+    return {"pdftex": "pdflatex", "xetex": "xelatex", "luatex": "lualatex"}.get(name, name) \
+        if name in ("pdflatex", "xelatex", "lualatex", "pdftex", "xetex", "luatex") else None
+
+
+def latexmkrc_engine(folder):
+    """The engine a project's .latexmkrc asks for ($pdf_mode = 4 is LuaLaTeX, 5 XeLaTeX)."""
+    for name in (".latexmkrc", "latexmkrc"):
+        try:
+            rc = read_text(os.path.join(folder, name))
+        except OSError:
+            continue
+        rc = re.sub(r"#.*", "", rc)
+        m = re.findall(r"\$pdf_mode\s*=\s*(\d)", rc)
+        if m:
+            return {"1": "pdflatex", "4": "lualatex", "5": "xelatex"}.get(m[-1])
+    return None
+
+
+def needs_unicode_engine(errors):
+    """True if pdfLaTeX failed because a package (fontspec, unicode-math…) needs XeLaTeX/LuaLaTeX:
+    their errors say "requires either XeTeX or LuaTeX", "Use XeLaTeX or LuaLaTeX instead"…"""
+    return any(NEEDS_UNICODE_ENGINE_RE.search(e) for e in errors)
+
+
+# ---- fonts that fontspec can't find, and the MiKTeX package that has them
+FONT_NOT_FOUND_RE = re.compile(r'The font "([^"]+)" cannot be found')
+FONT_PACKAGES = [  # (font name or file prefix, lower case, no spaces) -> package
+    ("texgyre", "tex-gyre"), ("latinmodernmath", "lm-math"), ("latinmodern", "lm"), ("lmroman", "lm"),
+    ("lmsans", "lm"), ("lmmono", "lm"), ("lato", "lato"), ("firamath", "firamath"), ("fira", "fira"),
+    ("sourcesans", "sourcesanspro"), ("sourceserif", "sourceserifpro"), ("sourcecode", "sourcecodepro"),
+    ("libertinus", "libertinus-fonts"), ("linuxlibertine", "libertine"), ("linuxbiolinum", "libertine"),
+    ("roboto", "roboto"), ("notosans", "noto"), ("notoserif", "noto"), ("stixtwo", "stix2-otf"),
+    ("inconsolata", "inconsolata"), ("opensans", "opensans"), ("ebgaramond", "ebgaramond"),
+    ("montserrat", "montserrat"), ("dejavu", "dejavu"), ("charissil", "charissil"), ("alegreya", "alegreya"),
+    ("cormorantgaramond", "cormorantgaramond"), ("raleway", "raleway"), ("merriweather", "merriweather"),
+    ("xcharter", "xcharter"), ("garamondmath", "garamond-math"), ("newcomputermodern", "newcomputermodern"),
+]
+
+
+def font_package(font):
+    key = re.sub(r"[\s_-]", "", font.lower())
+    return next((pkg for prefix, pkg in FONT_PACKAGES if key.startswith(prefix)), None)
+
+
+# ---- the programs around TeX
+def _no_window():
+    return {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # CREATE_NO_WINDOW
+
+
+def find_python():
+    """A Python that actually runs (minted needs one). Windows' 'python' may be the
+    Microsoft Store placeholder, which only prints 'Python was not found'."""
+    import subprocess
+    for name in ("python", "python3", "py"):
+        exe = shutil.which(name)
+        if not exe:
+            continue
+        try:
+            if subprocess.run([exe, "--version"], capture_output=True, timeout=15, **_no_window()).returncode == 0:
+                return exe
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return None
+
+
+def is_miktex():
+    exe = shutil.which("pdflatex") or shutil.which("lualatex") or ""
+    return "miktex" in exe.lower() or bool(shutil.which("miktex") or shutil.which("mpm"))
+
+
+_ENGINE_HELP = {}
+
+
+def engine_option_supported(engine, option):
+    """True if 'engine --help' lists option (MiKTeX's engines take --max-print-line, TeX Live's don't)."""
+    import subprocess
+    if engine not in _ENGINE_HELP:
+        try:
+            r = subprocess.run([shutil.which(engine) or engine, "--help"], capture_output=True, timeout=20,
+                               **_no_window())
+            _ENGINE_HELP[engine] = (r.stdout + r.stderr).decode("utf-8", "replace")
+        except (OSError, subprocess.SubprocessError):
+            _ENGINE_HELP[engine] = ""
+    return option in _ENGINE_HELP[engine]
+
+
+def refresh_path():
+    """Pick up programs installed while QTeX is open (Python, Perl, MiKTeX), without a restart:
+    Windows only gives a process the PATH it had when it started."""
+    if sys.platform != "win32":
+        return
+    import winreg
+    found = []
+    for hive, key in ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+                      (winreg.HKEY_CURRENT_USER, "Environment")):
+        try:
+            with winreg.OpenKey(hive, key) as k:
+                value = winreg.QueryValueEx(k, "Path")[0]
+        except OSError:
+            continue
+        found += [winreg.ExpandEnvironmentStrings(p) for p in value.split(";") if p.strip()]
+    current = os.environ.get("PATH", "").split(os.pathsep)
+    known = {os.path.normcase(os.path.normpath(p)) for p in current if p}
+    new = [p for p in found if os.path.normcase(os.path.normpath(p)) not in known]
+    if new:
+        os.environ["PATH"] = os.pathsep.join(current + new)
+
+
+def running_as_admin():
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
 
 
 # --------------------------------------------------------------------------- #
@@ -2042,6 +2213,7 @@ class MainWindow(QMainWindow):
         self.tree_hidden = self.settings.value("treeHidden", "false") == "true"  # user hid it (Ctrl+Shift+E)
         self._cite_hashes = {}       # main file -> hash of \citation lines when bibtex last ran
         self._idx_hashes = {}
+        self._asked = set()          # build questions already asked this session (shell escape, installs)
 
         # ---- project tree
         self.model = ProjectModel(self)
@@ -2353,6 +2525,13 @@ class MainWindow(QMainWindow):
         self.use_latexmk.setChecked(has_mk and self.settings.value("useLatexmk", "false") == "true")
         tb.addWidget(self.use_latexmk)
 
+        self.shell_escape = QCheckBox("Shell escape")
+        self.shell_escape.setToolTip("Let the document run programs while it compiles (-shell-escape).\n"
+                                     "Packages like minted (code highlighting) and svg need it.\n"
+                                     "Only turn it on for documents you trust. Remembered per project.")
+        self.shell_escape.toggled.connect(self._shell_escape_toggled)
+        tb.addWidget(self.shell_escape)
+
         self.auto = QCheckBox("Live")
         self.auto.setToolTip("Recompile automatically shortly after you stop typing")
         self.auto.setChecked(self.settings.value("live", "true") == "true")
@@ -2647,14 +2826,18 @@ class MainWindow(QMainWindow):
         src_root = self.model.setRootPath(root)
         self.tree.setRootIndex(self.proxy.mapFromSource(src_root))
 
-        engine = self.settings.value(settings_key("engine", root))
-        if engine:
-            self.engine.setCurrentText(engine)
-
         if not main:
             saved = self.settings.value(settings_key("main", root))
             main = saved if saved and os.path.isfile(saved) else self._detect_main(root)
         self.set_main(main, compile_if_needed=False)
+
+        engine = self.settings.value(settings_key("engine", root))
+        if not engine and self.main:
+            engine = magic_engine(self.main) or latexmkrc_engine(os.path.dirname(self.main))
+        self.engine.setCurrentText(engine or "pdflatex")
+        self.shell_escape.blockSignals(True)
+        self.shell_escape.setChecked(self.settings.value(settings_key("shellEscape", root), "false") == "true")
+        self.shell_escape.blockSignals(False)
 
         files = open_files
         if files is None:
@@ -3027,9 +3210,17 @@ class MainWindow(QMainWindow):
     RERUN_RE = re.compile(r"Rerun to get|Label\(s\) may have changed|Please rerun LaTeX|"
                           r"\(rerunfilecheck\).*Rerun|Rerun LaTeX|Table widths have changed")
 
-    def _engine_args(self):
-        name = os.path.basename(self.main)
-        return ["-interaction=nonstopmode", "-synctex=1", "-file-line-error", "-halt-on-error", name]
+    def _engine_args(self, latexmk=False):
+        args = ["-interaction=nonstopmode", "-synctex=1", "-file-line-error", "-halt-on-error"]
+        if self.shell_escape.isChecked():
+            args.append("-shell-escape")
+        if not latexmk and engine_option_supported(self.engine.currentText(), "--max-print-line"):
+            args.append("--max-print-line=10000")   # MiKTeX: one line per message in the log
+        return args + [os.path.basename(self.main)]
+
+    def _shell_escape_toggled(self, on):
+        if self.root:
+            self.settings.setValue(settings_key("shellEscape", self.root), "true" if on else "false")
 
     def compile(self):
         if not self.main:
@@ -3047,6 +3238,10 @@ class MainWindow(QMainWindow):
             self.recompile_pending = True
             return
 
+        refresh_path()
+        magic = magic_engine(self.main)
+        if magic:
+            self.engine.setCurrentText(magic)
         eng = self.engine.currentText()
         if not shutil.which(eng):
             QMessageBox.warning(self, APP_NAME, f"'{eng}' was not found on PATH. Is your TeX distribution "
@@ -3054,11 +3249,18 @@ class MainWindow(QMainWindow):
             return
 
         self.log.clear()
-        self._build = {"runs": 0, "bib_done": False, "index_done": False, "notes": []}
+        self._start_build()
+
+    def _start_build(self, fixes=()):
+        """Build from scratch. fixes: what was already changed after a failed build, so it isn't retried."""
+        self._build = {"runs": 0, "bib_done": False, "index_done": False, "notes": [], "fixes": set(fixes)}
+        if running_as_admin():
+            self._build["notes"].append("QTeX is running as administrator, which MiKTeX advises against. "
+                                        "Close it and open it normally from the Start menu.")
         if self.use_latexmk.isChecked() and shutil.which("latexmk"):
-            flag = {"pdflatex": "-pdf", "xelatex": "-xelatex", "lualatex": "-lualatex"}[eng]
+            flag = {"pdflatex": "-pdf", "xelatex": "-xelatex", "lualatex": "-lualatex"}[self.engine.currentText()]
             self.status.showMessage(f"Compiling {os.path.basename(self.main)} with latexmk…")
-            self._run_step("latexmk", "latexmk", [flag, *self._engine_args()])
+            self._run_step("latexmk", "latexmk", [flag, *self._engine_args(latexmk=True)])
         else:
             self._run_engine()
 
@@ -3080,6 +3282,7 @@ class MainWindow(QMainWindow):
         self.proc = QProcess(self)
         env = QProcessEnvironment.systemEnvironment()
         env.insert("max_print_line", "10000")  # stop TeX wrapping log lines, so file names parse cleanly
+        env.insert("PATH", os.environ.get("PATH", ""))  # as updated by refresh_path()
         self.proc.setProcessEnvironment(env)
         self.proc.setWorkingDirectory(os.path.dirname(self.main))
         self.proc.setProcessChannelMode(QProcess.MergedChannels)
@@ -3173,12 +3376,31 @@ class MainWindow(QMainWindow):
                 self._build["runs"] = 0
                 self._run_engine()
                 return
+            if code != 0 and self._fix_and_rebuild():
+                return
             self._finish(code)
+            return
+
+        if step == "install":
+            if code == 0 and self.engine.currentText() == "lualatex" and shutil.which("luaotfload-tool"):
+                self.status.showMessage("Updating LuaLaTeX's font list…")
+                self._run_step("fontdb", "luaotfload-tool", ["--update"])
+                return
+            step = "fontdb"
+        if step == "fontdb":
+            if code != 0:
+                self._build["notes"].append("Installing the package failed; see the Log tab. You can install it "
+                                            "yourself in MiKTeX Console → Packages.")
+                self._finish(code)
+                return
+            self.log.appendPlainText("\nCompiling again…")
+            self._start_build(self._build["fixes"])
             return
 
         if step == "engine":
             if code != 0:
-                self._finish(code)
+                if not self._fix_and_rebuild():
+                    self._finish(code)
                 return
             try:
                 log = read_text(self._base() + ".log")
@@ -3212,7 +3434,95 @@ class MainWindow(QMainWindow):
                                         "see the Log tab.")
         self._run_engine()
 
+    def _failed_log(self):
+        try:
+            return unwrap_log(read_text(self._base() + ".log"))
+        except OSError:
+            return unwrap_log(self.log.toPlainText())
+
+    def _fix_and_rebuild(self):
+        """After a failed build, fix what QTeX can fix and build again. True if a new step started.
+
+        - pdfLaTeX on a document that needs XeLaTeX/LuaLaTeX (fontspec): switch to LuaLaTeX.
+        - A package that runs programs (minted) without -shell-escape: ask to turn shell escape on.
+        - A font that isn't installed, on MiKTeX: offer to install its package.
+        """
+        log = self._failed_log()
+        errors = log_errors(log)
+        fixes = self._build.setdefault("fixes", set())
+        if self.engine.currentText() == "pdflatex" and "engine" not in fixes and needs_unicode_engine(errors):
+            self.engine.setCurrentText("lualatex")
+            self.log.appendPlainText("\nThis document needs LuaLaTeX or XeLaTeX (it uses fontspec or a similar "
+                                     "package), not pdfLaTeX. Switched the engine to lualatex; compiling again…")
+            self._start_build(fixes | {"engine"})
+            return True
+
+        pkg = self._shell_escape_package(log, errors)
+        if pkg and not self.shell_escape.isChecked() and ("shell", self.root) not in self._asked:
+            self._asked.add(("shell", self.root))
+            r = QMessageBox.question(
+                self, APP_NAME,
+                f"This document uses the {pkg} package, which runs programs on your computer while it "
+                "compiles. LaTeX only allows that with shell escape turned on.\n\n"
+                "Turn on shell escape for this project? Only do it for documents you trust, such as your "
+                "university's template. The Shell escape box in the toolbar turns it off again.")
+            if r == QMessageBox.Yes:
+                self.shell_escape.setChecked(True)
+                self.log.appendPlainText("\nShell escape turned on for this project; compiling again…")
+                self._start_build(fixes)
+                return True
+
+        for font in dict.fromkeys(m[1] for e in errors for m in FONT_NOT_FOUND_RE.finditer(e)):
+            package = font_package(font)
+            installer = shutil.which("miktex") or shutil.which("mpm")
+            if not (package and installer and is_miktex()) or ("install", package) in self._asked:
+                continue
+            self._asked.add(("install", package))
+            r = QMessageBox.question(self, APP_NAME, f"The font “{font}” isn't installed. It's in MiKTeX's "
+                                     f"“{package}” package.\n\nInstall it now?")
+            if r != QMessageBox.Yes:
+                break
+            args = ["packages", "install", package] if os.path.splitext(os.path.basename(installer))[0].lower() \
+                == "miktex" else [f"--install={package}"]
+            self.status.showMessage(f"Installing the MiKTeX package {package}…")
+            self._run_step("install", installer, args)
+            return True
+        return False
+
+    @staticmethod
+    def _shell_escape_package(log, errors):
+        """The package that failed because shell escape is off (e.g. 'minted'), or None."""
+        restricted = "restricted \\write18 enabled" in log[:2000] or "\\write18 disabled" in log[:2000] \
+            or "restricted system commands" in log[:2000]
+        for e in errors:
+            m = re.search(r"Package ([\w-]+) Error", e)
+            if re.search(r"shell[- ]?escape|write18", e, re.I):
+                return m[1] if m else "a"
+            if m and m[1] == "minted" and restricted:
+                return "minted"
+        return None
+
+    def _hints(self, log):
+        """Advice for failures QTeX can't fix by itself."""
+        errors = log_errors(log)
+        hints = []
+        miktex = is_miktex()
+        for font in dict.fromkeys(m[1] for e in errors for m in FONT_NOT_FOUND_RE.finditer(e)):
+            package = font_package(font)
+            where = f"In MiKTeX Console → Packages, install “{package}”" if miktex and package else \
+                f"Install its TeX package (“{package}”)" if package else "Install it"
+            hints.append(f"The font “{font}” isn't installed. {where} and compile again.")
+        if any("minted" in e for e in errors) and self.shell_escape.isChecked() and not find_python():
+            hints.append("minted needs Python, which isn't installed. Get it from python.org (in the installer, "
+                         "tick “Add python.exe to PATH”) and compile again.")
+        if miktex and any(re.search(r"File `[^']+' not found", e) for e in errors):
+            hints.append("MiKTeX didn't install a missing package. In MiKTeX Console → Settings, choose to install "
+                         "missing packages automatically, or install it in Packages.")
+        return hints
+
     def _finish(self, code):
+        if code != 0:
+            self._build.setdefault("notes", []).extend(self._hints(self._failed_log()))
         n_err = self._parse_log()
         for note in self._build.get("notes", []):
             item = QListWidgetItem(f"⚠  {note}")

@@ -5,6 +5,17 @@ Write upcoming changes under **Unreleased**; `release.ps1` turns that section in
 
 ## [Unreleased]
 
+### Added
+- **Shell escape** box in the toolbar, remembered per project, for packages that run programs while compiling, such as `minted`. When one fails because shell escape is off, QTeX asks once whether to turn it on.
+- **Picks the right engine.** `% !TEX program = lualatex` in the main file and `$pdf_mode` in `.latexmkrc` choose the engine. If pdfLaTeX fails because the document needs XeLaTeX or LuaLaTeX (`fontspec`, `unicode-math`…), QTeX switches to lualatex and compiles again.
+- **MiKTeX: missing fonts.** When a font can't be found (e.g. TeX Gyre Pagella, Lato), QTeX offers to install the MiKTeX package that has it, updates LuaLaTeX's font list and compiles again.
+- Hints in Problems when `minted` needs Python, when MiKTeX didn't install a missing package, and when QTeX runs as administrator.
+
+### Fixed
+- **MiKTeX: errors missing from Problems.** MiKTeX cuts its logs into 79-character lines, so an error from a file with a long path (like `fontspec`'s "requires either XeTeX or LuaTeX") never showed up, and warnings were cut off ("…on inpu"). QTeX now rejoins those lines and asks MiKTeX for unbroken ones. Package errors show their whole message.
+- Python, Perl or MiKTeX installed while QTeX is open are found without restarting it.
+- A project without a saved engine now starts with pdflatex (or the one its files ask for) instead of the last project's.
+
 ## [1.2.0] - 2026-11-12
 
 ### Added

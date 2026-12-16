@@ -52,6 +52,12 @@ QTeX's own build does what latexmk does: it runs LaTeX, then BibTeX or Biber whe
 
 Tick **latexmk** in the toolbar to use latexmk instead. MiKTeX's latexmk needs Perl (e.g. Strawberry Perl). If Perl is missing, QTeX notices, unticks the box and uses its own build.
 
+**Engine.** Pick pdflatex, xelatex or lualatex in the toolbar. A `% !TEX program = lualatex` line at the top of the main file, or `$pdf_mode = 4` (LuaLaTeX) / `5` (XeLaTeX) in the project's `.latexmkrc`, chooses it for you. If pdfLaTeX fails because the document needs XeLaTeX or LuaLaTeX (it uses `fontspec`, `unicode-math`…), QTeX switches to lualatex and compiles again.
+
+**Shell escape.** Packages like `minted` (code highlighting) and `svg` run programs while the document compiles, which LaTeX only allows with *shell escape*. When one of them fails for that reason, QTeX asks once whether to turn it on for the project. The **Shell escape** box in the toolbar turns it on or off. Only use it for documents you trust. `minted` also needs [Python](https://www.python.org/downloads/windows/) (tick *Add python.exe to PATH* when installing).
+
+**MiKTeX.** If a font is missing (*The font "Lato" cannot be found*), QTeX offers to install the MiKTeX package that has it. Programs you install while QTeX is open (Python, Perl, MiKTeX) are found without restarting it.
+
 ### Shortcuts
 
 Editing shortcuts follow [Overleaf's](https://docs.overleaf.com/navigating-in-the-editor/keyboard-shortcuts). Overleaf has no keys for lists, tables, math or links (only toolbar buttons), so QTeX picks ones that also work on non-US keyboards. Press `F1` in the app for the full, searchable list.
