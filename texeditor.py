@@ -4228,7 +4228,7 @@ class MainWindow(QMainWindow):
             QApplication.instance().quit()
 
 
-APP_VERSION = "1.2.3"
+APP_VERSION = "1.2.4"
 
 
 def resource_path(*parts):
