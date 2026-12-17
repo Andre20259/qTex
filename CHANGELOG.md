@@ -5,6 +5,9 @@ Write upcoming changes under **Unreleased**; `release.ps1` turns that section in
 
 ## [Unreleased]
 
+### Changed
+- **New Project** now creates a complete project instead of a single file: `main.tex` (report with title page, abstract, table of contents and bibliography), `chapters/introduction.tex`, `chapters/background.tex` and `chapters/conclusion.tex`, an `images` folder (already on `\graphicspath`) and `references.bib` with a sample entry. It compiles as is. A folder that already has a `main.tex` is opened without adding anything.
+
 ## [1.2.3] - 2026-12-17
 
 ### Added

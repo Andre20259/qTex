@@ -29,6 +29,7 @@ Windows may say *"Windows protected your PC"* the first time, because the app is
 
 ## Using QTeX
 
+- **New Project** (*File → New Project…*) sets up a folder ready to compile: `main.tex` (title page, abstract, table of contents, bibliography), a `chapters` folder with introduction, background and conclusion files, an `images` folder, and `references.bib`. A folder that already has a `main.tex` is just opened.
 - **Open Folder** (`Ctrl+Shift+O`) opens a project. The tree shows every file except build by-products (`.aux`, `.log`, `.synctex.gz`, …).
 - **Main file**: the document that gets compiled, shown in **bold** in the tree and in the status bar. It's detected automatically (`main.tex`, otherwise a `.tex` file with `\documentclass` and `\begin{document}`). To change it, right-click a file → *Set as Main File*. It's remembered per project.
 - **`% !TEX root = ../main.tex`** at the top of a chapter is honoured: opening that chapter opens its whole project. New `.tex` files get this line automatically.

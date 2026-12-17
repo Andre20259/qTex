@@ -89,6 +89,90 @@ Hello, \LaTeX! Here is an equation:
 \end{document}
 """
 
+# File → New Project: path → content (None = an empty folder). Chapters live in their own files.
+NEW_PROJECT = {
+    "main.tex": r"""\documentclass[11pt]{report}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath, amssymb}
+\usepackage{graphicx}
+\graphicspath{{images/}}   % \includegraphics finds pictures in the images folder
+\usepackage{hyperref}
+
+\title{Untitled}
+\author{}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+A short summary of the work.
+\end{abstract}
+
+\tableofcontents
+
+% Each chapter is a file in the chapters folder
+\input{chapters/introduction}
+\input{chapters/background}
+\input{chapters/conclusion}
+
+\bibliographystyle{plain}
+\bibliography{references}   % references.bib
+
+\end{document}
+""",
+    "chapters/introduction.tex": r"""% !TEX root = ../main.tex
+
+\chapter{Introduction}
+\label{chap:introduction}
+
+Write the introduction here. Cite entries from \texttt{references.bib}
+like this~\cite{lamport1994latex}, and refer to other chapters like
+Chapter~\ref{chap:background}.
+""",
+    "chapters/background.tex": r"""% !TEX root = ../main.tex
+
+\chapter{Background}
+\label{chap:background}
+
+\section{Equations}
+Equations are numbered automatically:
+\begin{equation}
+  e^{i\pi} + 1 = 0
+  \label{eq:euler}
+\end{equation}
+and referred to as Equation~\eqref{eq:euler}.
+
+\section{Figures}
+Pictures go in the \texttt{images} folder. Uncomment the figure below and
+replace \texttt{my-picture} with your file's name.
+
+% \begin{figure}[h]
+%     \centering
+%     \includegraphics[width=0.7\linewidth]{my-picture}
+%     \caption{A caption.}
+%     \label{fig:my-picture}
+% \end{figure}
+""",
+    "chapters/conclusion.tex": r"""% !TEX root = ../main.tex
+
+\chapter{Conclusion}
+\label{chap:conclusion}
+
+Summarise the results here.
+""",
+    "references.bib": r"""@book{lamport1994latex,
+  title     = {{\LaTeX}: A Document Preparation System},
+  author    = {Lamport, Leslie},
+  edition   = {2},
+  publisher = {Addison-Wesley},
+  year      = {1994}
+}
+""",
+    "images": None,
+}
+
 
 def norm(p):
     """Canonical key for comparing paths (handles / vs \\ and case on Windows)."""
@@ -3077,9 +3161,17 @@ class MainWindow(QMainWindow):
         if not d:
             return
         main = os.path.join(d, "main.tex")
-        if not os.path.exists(main):
-            with open(main, "w", encoding="utf-8") as f:
-                f.write(NEW_DOC)
+        if not os.path.exists(main):   # a folder that already has a main.tex is just opened
+            try:
+                for rel, content in NEW_PROJECT.items():
+                    p = os.path.join(d, rel)
+                    os.makedirs(p if content is None else os.path.dirname(p), exist_ok=True)
+                    if content is not None and not os.path.exists(p):
+                        with open(p, "w", encoding="utf-8") as f:
+                            f.write(content)
+            except OSError as e:
+                QMessageBox.warning(self, APP_NAME, f"Couldn't create the project files:\n\n{e}")
+                return
         self.open_project(d, main)
 
     def open_single_file(self, path):
