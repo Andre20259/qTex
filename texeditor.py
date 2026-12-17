@@ -217,6 +217,30 @@ def apply_theme(mode):
         app.setPalette(_SYSTEM_LOOK["palette"])
 
 
+# Format → Math Symbols: "preview code" pairs per submenu. ¦ is where the cursor (or selection) goes.
+MATH_SYMBOLS = {
+    "Greek": r"""α \alpha β \beta γ \gamma δ \delta ε \epsilon ϵ \varepsilon ζ \zeta η \eta θ \theta
+        ϑ \vartheta ι \iota κ \kappa λ \lambda μ \mu ν \nu ξ \xi π \pi ρ \rho σ \sigma τ \tau
+        υ \upsilon φ \phi ϕ \varphi χ \chi ψ \psi ω \omega Γ \Gamma Δ \Delta Θ \Theta Λ \Lambda
+        Ξ \Xi Π \Pi Σ \Sigma Φ \Phi Ψ \Psi Ω \Omega""",
+    "Operators": r"""· \cdot × \times ÷ \div ± \pm ∓ \mp ∘ \circ ∗ \ast ⋆ \star • \bullet ⊕ \oplus
+        ⊗ \otimes ∩ \cap ∪ \cup ∧ \wedge ∨ \vee ¬ \neg ∖ \setminus""",
+    "Relations": r"""≤ \leq ≥ \geq ≠ \neq ≈ \approx ≡ \equiv ∼ \sim ≃ \simeq ≅ \cong ∝ \propto
+        ≪ \ll ≫ \gg ∈ \in ∉ \notin ∋ \ni ⊂ \subset ⊆ \subseteq ⊃ \supset ⊇ \supseteq
+        ⊥ \perp ∥ \parallel ∣ \mid""",
+    "Arrows": r"""→ \to ← \leftarrow ↔ \leftrightarrow ⇒ \Rightarrow ⇐ \Leftarrow ⇔ \Leftrightarrow
+        ⟹ \implies ⟺ \iff ↦ \mapsto ↑ \uparrow ↓ \downarrow ⟶ \longrightarrow""",
+    "Big Operators": r"""∑ \sum_{¦}^{} ∏ \prod_{¦}^{} ∫ \int_{¦}^{} ∬ \iint ∮ \oint lim \lim_{¦}
+        ⋃ \bigcup_{¦} ⋂ \bigcap_{¦} max \max min \min sin \sin cos \cos tan \tan
+        log \log ln \ln exp \exp""",
+    "Structures": r"""a⁄b \frac{¦}{} √x \sqrt{¦} ⁿ√x \sqrt[¦]{} xⁿ ^{¦} xₙ _{¦} (ⁿₖ) \binom{¦}{}
+        x̂ \hat{¦} x̄ \bar{¦} x⃗ \vec{¦} ẋ \dot{¦} x̃ \tilde{¦} (x) \left(¦\right)
+        ℝ \mathbb{¦} 𝒜 \mathcal{¦} abc \text{¦}""",
+    "Misc": r"""∞ \infty ∂ \partial ∇ \nabla ∀ \forall ∃ \exists ∅ \emptyset … \ldots ⋯ \cdots
+        ⋮ \vdots ⋱ \ddots ℏ \hbar ℓ \ell ∠ \angle ° ^\circ ′ \prime ∴ \therefore ∵ \because""",
+}
+
+
 # --------------------------------------------------------------------------- #
 #  Syntax highlighting
 # --------------------------------------------------------------------------- #
@@ -2445,6 +2469,24 @@ class MainWindow(QMainWindow):
             lambda: self._ed("insert_block", "\\[\n    ¦\n\\]"), None)
         fb.widgetForAction(m_format.actions()[-1]).setText("\\[x\\]")
         fmt("Link…", "Link — \\href{url}{text}", self.insert_link, "Ctrl+K")
+        sym_menu = m_format.addMenu("Math Symbols")
+        for cat, pairs in MATH_SYMBOLS.items():
+            sub = sym_menu.addMenu(cat)
+            f = sub.font()
+            f.setPointSizeF(f.pointSizeF() * 1.25)   # so a tiny glyph like · is visible
+            sub.setFont(f)
+            it = iter(pairs.split())
+            for glyph, code in zip(it, it):
+                # after "\t" Qt draws the code right-aligned, in the shortcut column
+                a = sub.addAction(f"{glyph}\t{code.replace('¦', '')}")
+                a.triggered.connect(lambda _c=False, code=code: self.insert_math_symbol(code))
+        sym_btn = QToolButton()
+        sym_btn.setText("Σ")
+        sym_btn.setToolTip("Math symbols — \\cdot, \\alpha, \\frac…")
+        sym_btn.setAutoRaise(True)
+        sym_btn.setPopupMode(QToolButton.InstantPopup)
+        sym_btn.setMenu(sym_menu)
+        fb.addWidget(sym_btn)
         m_format.addSeparator()
         fb.addSeparator()
         fmt("Bullet List", "Bullet list — itemize", lambda: self._ed("make_list", "itemize"), "Ctrl+Shift+I")
@@ -2695,6 +2737,14 @@ class MainWindow(QMainWindow):
             return
         ed.wrap_text("\\href{" + url.strip() + "}{", "}", placeholder=text or url.strip())
         ed.setFocus()
+
+    def insert_math_symbol(self, code):
+        """Insert a Math Symbols entry: a template like \\frac{¦}{} wraps the selection at ¦,
+        a plain symbol replaces it (with a space after \\cdot etc., so "\\cdot x" isn't "\\cdotx")."""
+        if "¦" in code:
+            self._ed("wrap_text", *code.split("¦", 1))
+        else:
+            self._ed("insertPlainText", code + " " * code[-1].isalpha())
 
     def insert_table(self):
         ed = self.current_editor()

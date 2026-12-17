@@ -5,6 +5,9 @@ Write upcoming changes under **Unreleased**; `release.ps1` turns that section in
 
 ## [Unreleased]
 
+### Added
+- **Math symbols menu.** *Format → Math Symbols* and the **Σ** button on the formatting toolbar list about 130 symbols and structures (Greek letters, operators like `\cdot`, relations, arrows, `\sum`, `\frac`, `\sqrt`…), each shown next to its code. Click one to insert it. Structures like `\frac{}{}` wrap the selected text and put the cursor inside the braces.
+
 ## [1.2.1] - 2026-12-16
 
 ### Added
