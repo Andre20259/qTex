@@ -25,6 +25,7 @@ import sys
 import tempfile
 import time
 import unicodedata
+from urllib.parse import quote
 
 from PySide6.QtCore import (QBuffer, QByteArray, QDir, QEvent, QFile, QLocale, QObject,
                             QFileSystemWatcher, QIODevice, QPointF, QProcess,
@@ -2050,6 +2051,194 @@ def install_kind():
     return "installer" if sys.platform == "win32" and has_uninstaller else "portable"
 
 
+ZOTERO_API = "http://127.0.0.1:23119/api/"   # Zotero's built-in local API (Zotero 7+)
+BIB_KEY_RE = r"@\w+\s*\{\s*([^,\s]+)\s*,"
+
+
+def bib_entries(text):
+    """{citation key: entry} for each @type{key, …} entry in BibTeX text, in order."""
+    out = {}
+    for entry in re.split(r"\n(?=@)", "\n" + text.strip()):
+        m = re.match(BIB_KEY_RE, entry)
+        if m:
+            out[m.group(1)] = entry.strip()
+    return out
+
+
+def project_bib(main):
+    """(path, declared): the .bib that main's \\bibliography / \\addbibresource names,
+    else references.bib beside it (declared=False)."""
+    try:
+        text = re.sub(r"(?<!\\)%.*", "", read_text(main))
+    except OSError:
+        text = ""
+    m = re.search(r"\\(?:bibliography|addbibresource(?:\[[^\]]*\])?)\s*\{\s*([^},]+)", text)
+    name = m.group(1).strip() if m else "references"
+    if not name.lower().endswith(".bib"):
+        name += ".bib"
+    return os.path.join(os.path.dirname(main), name), bool(m)
+
+
+class ZoteroDialog(QDialog):
+    """Pick references from a Zotero library or collection through Zotero's local API.
+    After exec() is accepted, self.bibtex holds the BibTeX to add, and self.cite is False
+    when it's a whole library/collection ("Add All") rather than items to cite."""
+
+    def __init__(self, parent, scope, bib_name):
+        super().__init__(parent)
+        self.setWindowTitle("Zotero References")
+        self.resize(660, 460)
+        self.nam = QNetworkAccessManager(self)
+        self.bibtex, self.cite, self._seq, self._want = "", True, 0, scope
+        self.lib = QComboBox()
+        self.lib.addItem("My Library", "users/0/")
+        self.search = QLineEdit(placeholderText="Search title, author or year…")
+        self.list = QListWidget()
+        self.list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.list.setAlternatingRowColors(True)
+        self.info = QLabel()
+        self.info.setWordWrap(True)
+        box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.ok = box.button(QDialogButtonBox.Ok)
+        self.ok.setText("Cite")
+        self.ok.setEnabled(False)
+        self.fill = box.addButton(f"Add All to {bib_name}", QDialogButtonBox.ActionRole)
+        self.fill.setToolTip(f"Add every item in the chosen library or collection to {bib_name}")
+        for b in box.buttons():   # Enter in the search box searches again instead of closing
+            b.setAutoDefault(False)
+            b.setDefault(False)
+        box.accepted.connect(self._cite)
+        box.rejected.connect(self.reject)
+        self.fill.clicked.connect(self._fill)
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Library:"))
+        top.addWidget(self.lib, 1)
+        lay = QVBoxLayout(self)
+        lay.addLayout(top)
+        for w in (self.search, self.list, self.info, box):
+            lay.addWidget(w)
+        self.timer = QTimer(self, singleShot=True, interval=300)
+        self.timer.timeout.connect(self._search)
+        self.search.textChanged.connect(lambda _t: self.timer.start())
+        self.search.returnPressed.connect(self._search)
+        self.lib.currentIndexChanged.connect(lambda _i: self._search())
+        self.lib.activated.connect(lambda _i: setattr(self, "_want", None))   # the user picked one
+        self.list.itemSelectionChanged.connect(lambda: self.ok.setEnabled(bool(self.list.selectedItems())))
+        self.list.itemActivated.connect(lambda _item: self._cite())
+        self._search()
+        self._collections("users/0/")
+        self._get("users/0/groups", self._add_groups, quiet=True)
+
+    def _get(self, query, done, timeout=15000, quiet=False):
+        req = QNetworkRequest(QUrl(ZOTERO_API + query))
+        # Zotero refuses browser-like User-Agents such as Qt's default "Mozilla/5.0"
+        req.setRawHeader(b"User-Agent", f"{APP_NAME}/{APP_VERSION}".encode())
+        req.setTransferTimeout(timeout)
+        reply = self.nam.get(req)
+        reply.finished.connect(lambda: self._got(reply, done, quiet))
+
+    def _got(self, reply, done, quiet):
+        reply.deleteLater()
+        err, status = reply.error(), reply.attribute(QNetworkRequest.HttpStatusCodeAttribute)
+        if err == QNetworkReply.NoError:
+            try:
+                done(bytes(reply.readAll()).decode("utf-8"))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                if not quiet:
+                    self.info.setText("Zotero sent an unexpected answer.")
+        elif quiet:
+            pass
+        elif err == QNetworkReply.ConnectionRefusedError:
+            self.info.setText("Zotero isn't running. Open Zotero, then press Enter in the search box.")
+        elif status == 403:
+            self.info.setText("Zotero isn't letting other programs read your library yet. In Zotero, open "
+                              "Edit → Settings → Advanced and tick “Allow other applications on this computer "
+                              "to communicate with Zotero”, then press Enter in the search box.")
+        else:
+            self.info.setText(f"Couldn't reach Zotero: {reply.errorString()}")
+        self.ok.setEnabled(bool(self.list.selectedItems()))
+        self.fill.setEnabled(True)
+
+    # ---- the Library box: My Library, group libraries, and their collections indented below each
+    def _add_groups(self, data):
+        for g in json.loads(data):
+            gid = g.get("id") or g["data"]["id"]
+            self.lib.addItem(g.get("data", {}).get("name") or f"Group {gid}", f"groups/{gid}/")
+            self._collections(f"groups/{gid}/")
+        self._restore()
+
+    def _collections(self, prefix):
+        self._get(prefix + "collections?format=json", lambda data: self._add_collections(prefix, data), quiet=True)
+
+    def _add_collections(self, prefix, data):
+        kids = {}
+        for c in json.loads(data):
+            kids.setdefault(c["data"].get("parentCollection") or "", []).append(c)
+        rows = []
+
+        def walk(parent, depth):
+            for c in sorted(kids.get(parent, []), key=lambda c: c["data"]["name"].lower()):
+                rows.append(("    " * depth + c["data"]["name"], f"{prefix}collections/{c['key']}/"))
+                walk(c["key"], depth + 1)
+        walk("", 1)
+        for i, (name, scope) in enumerate(rows, self.lib.findData(prefix) + 1):
+            self.lib.insertItem(i, name, scope)
+        self._restore()
+
+    def _restore(self):
+        """Select the library this project used last time, once it has been listed."""
+        i = self.lib.findData(self._want)
+        if i >= 0:
+            self._want = None
+            self.lib.setCurrentIndex(i)
+
+    # ---- searching, citing, adding everything
+    def _search(self):
+        self.timer.stop()
+        self._seq += 1
+        seq = self._seq
+        self.info.setText("Searching Zotero…")
+        self._get(self.lib.currentData() + "items/top?format=json&limit=50&q=" + quote(self.search.text().strip()),
+                  lambda data: seq == self._seq and self._show(data))   # skip answers to older searches
+
+    def _show(self, data):
+        self.list.clear()
+        for it in json.loads(data):
+            d, meta = it.get("data", {}), it.get("meta", {})
+            if d.get("itemType") in ("note", "attachment", "annotation"):
+                continue
+            year = (meta.get("parsedDate") or "")[:4]
+            who = " · ".join(s for s in (meta.get("creatorSummary", ""), year) if s)
+            row = QListWidgetItem(f"{d.get('title') or '(untitled)'}\n{who}".strip())
+            row.setData(Qt.UserRole, it["key"])
+            self.list.addItem(row)
+        self.info.setText("" if self.list.count() else "No matching items in Zotero.")
+
+    def _cite(self):
+        keys = [i.data(Qt.UserRole) for i in self.list.selectedItems()]
+        if not keys:
+            return
+        self.ok.setEnabled(False)
+        self.info.setText("Getting BibTeX from Zotero…")
+        library = self.lib.currentData().split("collections/")[0]   # item keys belong to the library
+        self._get(library + "items?format=bibtex&itemKey=" + ",".join(keys), lambda data: self._cited(data, len(keys)))
+
+    def _cited(self, data, n):
+        if len(bib_entries(data)) != n:   # never paste a whole library if Zotero ignored itemKey
+            raise ValueError
+        self.bibtex = data
+        self.accept()
+
+    def _fill(self):
+        self.fill.setEnabled(False)
+        self.info.setText(f"Getting every item in {self.lib.currentText().strip()} from Zotero…")
+        self._get(self.lib.currentData() + "items/top?format=bibtex", self._filled, timeout=300000)
+
+    def _filled(self, data):
+        self.bibtex, self.cite = data, False
+        self.accept()
+
+
 class Updater(QObject):
     """Checks GitHub for a newer release; for installed copies, downloads, verifies and runs the installer."""
     INSTALLER_RE = re.compile(r"^QTeX-Setup-.*\.exe$", re.I)
@@ -2469,6 +2658,9 @@ class MainWindow(QMainWindow):
             lambda: self._ed("insert_block", "\\[\n    ¦\n\\]"), None)
         fb.widgetForAction(m_format.actions()[-1]).setText("\\[x\\]")
         fmt("Link…", "Link — \\href{url}{text}", self.insert_link, "Ctrl+K")
+        fmt("Cite from Zotero…", "Cite from Zotero — \\cite{…}, or add a whole Zotero library to the .bib file",
+            self.cite_from_zotero, "Ctrl+Shift+C")
+        fb.widgetForAction(m_format.actions()[-1]).setText("Cite")
         sym_menu = m_format.addMenu("Math Symbols")
         for cat, pairs in MATH_SYMBOLS.items():
             sub = sym_menu.addMenu(cat)
@@ -2737,6 +2929,54 @@ class MainWindow(QMainWindow):
             return
         ed.wrap_text("\\href{" + url.strip() + "}{", "}", placeholder=text or url.strip())
         ed.setFocus()
+
+    def cite_from_zotero(self):
+        """Zotero dialog: appends the picked items (or a whole library/collection) that aren't in the
+        project's .bib yet, and inserts \\cite{keys} for picked items."""
+        ed = self.current_editor()
+        doc = self.main or (ed.path if ed else None)
+        if doc is None:
+            return
+        bib, declared = project_bib(doc)
+        lib_key = settings_key("zoteroLibrary", self.root or os.path.dirname(doc))
+        dlg = ZoteroDialog(self, self.settings.value(lib_key, "users/0/"), os.path.basename(bib))
+        accepted = dlg.exec() == QDialog.Accepted
+        self.settings.setValue(lib_key, dlg.lib.currentData())
+        if not accepted:
+            if ed:
+                ed.setFocus()
+            return
+        entries = bib_entries(dlg.bibtex)
+        bib_ed = self.find_editor(bib)
+        try:
+            old = bib_ed.toPlainText() if bib_ed else (read_text(bib) if os.path.exists(bib) else "")
+            have = set(re.findall(BIB_KEY_RE, old))
+            new = [e for k, e in entries.items() if k not in have]
+            if new:
+                sep = "" if not old.strip() else "\n" if old.endswith("\n") else "\n\n"
+                add = sep + "\n\n".join(new) + "\n"
+                if bib_ed:
+                    c = QTextCursor(bib_ed.document())
+                    c.movePosition(QTextCursor.End)
+                    c.insertText(add)
+                    self._save_editor(bib_ed)
+                else:
+                    with open(bib, "a", encoding="utf-8", newline="") as f:
+                        f.write(add)
+        except OSError as e:
+            QMessageBox.warning(self, "Zotero References", f"Couldn't add the references to {bib}:\n\n{e}")
+            return
+        if dlg.cite and ed:
+            ed.insertPlainText("\\cite{" + ",".join(entries) + "}")
+            ed.setFocus()
+        self.status.showMessage(f"{os.path.basename(bib)}: added {len(new)} new reference(s)", 5000)
+        if not declared:
+            name = os.path.splitext(os.path.basename(bib))[0]
+            QMessageBox.information(self, "Zotero References",
+                                    f"The references are in {os.path.basename(bib)}, but the document doesn't "
+                                    f"load a bibliography yet. Add this where the list should appear:\n\n"
+                                    f"\\bibliographystyle{{plain}}\n\\bibliography{{{name}}}\n\n"
+                                    f"(or \\addbibresource{{{name}.bib}} in the preamble with biblatex)")
 
     def insert_math_symbol(self, code):
         """Insert a Math Symbols entry: a template like \\frac{¦}{} wraps the selection at ¦,
