@@ -5,6 +5,8 @@ Write upcoming changes under **Unreleased**; `release.ps1` turns that section in
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-17
+
 ### Added
 - **Zotero references.** *Format → Cite from Zotero…* (`Ctrl+Shift+C`) or **Cite** on the formatting toolbar opens your Zotero library. Choose My Library, a group library or a collection (remembered per project), then search by title, author or year and pick items to insert `\cite{…}`, or click **Add All** to fill the project's `.bib` file with the whole library or collection. Only entries the `.bib` doesn't have yet are added (the file named in `\bibliography{}` / `\addbibresource{}`, else `references.bib`). Needs Zotero 7 or newer running, with *Settings → Advanced → Allow other applications on this computer to communicate with Zotero* ticked.
 
